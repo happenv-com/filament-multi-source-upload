@@ -71,6 +71,7 @@ In addition to the full `FileUpload` API, the field adds:
 | `urlImport(bool \| Closure)` | `true` | Enable/disable the *From URL* tab. When `false`, the field behaves like a plain `FileUpload`. |
 | `allowPrivateNetworks(bool \| Closure)` | `false` | Allow importing from private/loopback/link-local addresses (relaxes the SSRF guard). |
 | `maxUrlImportSize(int \| Closure \| null)` | `maxSize()` or 25 MB | Hard cap (in **kilobytes**) for URL downloads. |
+| `maxConcurrentUrlImports(int \| Closure \| null)` | `4` | How many URL imports may run at the same time, all users together. `null` removes this limit. |
 | `fileTabLabel(string \| Closure \| null)` | translated | Label of the *File* tab. |
 | `urlTabLabel(string \| Closure \| null)` | translated | Label of the *From URL* tab. |
 
@@ -156,6 +157,7 @@ Fetching a user-supplied URL server-side is an SSRF vector, so the download is g
 - **Pinned connection** — the request connects to exactly the address that was checked, so a DNS answer that changes between the check and the download (DNS rebinding) cannot redirect it to an internal host. The Host header, TLS SNI and certificate verification still use the host name. This needs PHP's `curl` extension; without it URL imports are refused.
 - **Size cap** — the download is written straight to a temporary file and aborted the moment it exceeds `maxUrlImportSize()` (falling back to `maxSize()`, then 25 MB). A declared `Content-Length` over the cap stops it before the body arrives.
 - **Timeout** — a hard request timeout for every request.
+- **Concurrent imports are limited** — a user (or, for guests, an IP address) runs one import at a time, and all users together at most `maxConcurrentUrlImports()`, 4 by default. An import over either limit is refused, so slow links cannot occupy every PHP worker; keep the number below your worker count. Imports are counted with atomic locks in the default cache store, so tenants with a cache prefix each are counted separately. A store without lock support leaves imports unlimited.
 - **MIME validation** — the downloaded file's type is sniffed from its bytes (not the server's `Content-Type`) and carried on the rebuilt `File`, so FilePond validates it against `acceptedFileTypes()` client-side exactly as it would a local upload, on top of Filament's usual save-time validation.
 
 As with any `FileUpload`, always call `acceptedFileTypes()` (or `image()`) with an explicit type list when files land on a public, PHP-executing disk.

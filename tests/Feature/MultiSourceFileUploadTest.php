@@ -5,6 +5,8 @@ declare(strict_types=1);
 use Happenv\FilamentMultiSourceUpload\MultiSourceFileUpload;
 use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
 use Happenv\FilamentMultiSourceUpload\Tests\Fixtures\MultiSourceUploadTestForm;
+use Illuminate\Foundation\Auth\User;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -110,6 +112,69 @@ it('drops a stored path the disk refuses instead of failing the form', function 
     $component->instance()->form->fill(['logo_path' => '../outside.png']);
 
     expect($component->instance()->data['logo_path'])->toBe([]);
+});
+
+it('runs one URL import at a time per user', function (): void {
+    $first = new User()->forceFill(['id' => 1]);
+    $second = new User()->forceFill(['id' => 2]);
+    $isOuterImport = true;
+    $whileRunning = [];
+
+    // The outer import is still running while its response is being built.
+    Http::fake(['https://cdn.example.test/*' => function () use (&$isOuterImport, &$whileRunning, $second) {
+        if ($isOuterImport) {
+            $isOuterImport = false;
+            $whileRunning['same user'] = multiSourceField()->fetchRemoteFile('https://cdn.example.test/two.png');
+
+            $this->actingAs($second);
+            $whileRunning['other user'] = multiSourceField()->fetchRemoteFile('https://cdn.example.test/three.png');
+        }
+
+        return Http::response(tinyPng(), 200, ['Content-Type' => 'image/png']);
+    }]);
+
+    $this->actingAs($first);
+    $outer = multiSourceField()->fetchRemoteFile('https://cdn.example.test/one.png');
+
+    expect($whileRunning['same user'])->toHaveKey('error')
+        ->and($whileRunning['other user'])->toHaveKey('dataUrl')
+        ->and($outer)->toHaveKey('dataUrl');
+
+    // The lock is released once the import is over, a failed one included.
+    $this->actingAs($first);
+
+    expect(multiSourceField()->fetchRemoteFile('ftp://cdn.example.test/logo.png'))->toHaveKey('error')
+        ->and(multiSourceField()->fetchRemoteFile('https://cdn.example.test/four.png'))->toHaveKey('dataUrl');
+});
+
+it('limits how many URL imports run at the same time for all users together', function (): void {
+    $running = 0;
+    $refused = null;
+
+    // Every import starts the next user's one before its own response is built.
+    Http::fake(['https://cdn.example.test/*' => function () use (&$running, &$refused) {
+        if (++$running < 4) {
+            $this->actingAs(new User()->forceFill(['id' => $running + 1]));
+            $next = multiSourceField()->maxConcurrentUrlImports(2)->fetchRemoteFile('https://cdn.example.test/next.png');
+            $refused ??= $next;
+        }
+
+        return Http::response(tinyPng(), 200, ['Content-Type' => 'image/png']);
+    }]);
+
+    $this->actingAs(new User()->forceFill(['id' => 1]));
+    $first = multiSourceField()->maxConcurrentUrlImports(2)->fetchRemoteFile('https://cdn.example.test/one.png');
+
+    expect($running)->toBe(2)
+        ->and($refused)->toHaveKey('error')
+        ->and($first)->toHaveKey('dataUrl');
+
+    // The slots are free again, and so is the user who was refused.
+    Http::swap(new Factory);
+    Http::fake(['https://cdn.example.test/*' => Http::response(tinyPng(), 200, ['Content-Type' => 'image/png'])]);
+    $this->actingAs(new User()->forceFill(['id' => 3]));
+
+    expect(multiSourceField()->maxConcurrentUrlImports(1)->fetchRemoteFile('https://cdn.example.test/later.png'))->toHaveKey('dataUrl');
 });
 
 it('renders the source switch and drives FilePond from the URL pane', function (): void {
