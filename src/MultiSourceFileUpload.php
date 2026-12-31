@@ -11,6 +11,7 @@ use Filament\Support\Components\Attributes\ExposedLivewireMethod;
 use Filament\Support\Enums\VerticalAlignment;
 use Happenv\FilamentMultiSourceUpload\Exceptions\RemoteFileFetchException;
 use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Model;
@@ -285,7 +286,7 @@ class MultiSourceFileUpload extends FileUpload
 
         $cacheStore = Cache::getStore();
         $lock = $cacheStore instanceof LockProvider
-            ? $cacheStore->lock($this->getImportLockKey(), self::IMPORT_LOCK_SECONDS)
+            ? $cacheStore->lock($this->getImportLockKey(auth()->user()), self::IMPORT_LOCK_SECONDS)
             : null;
 
         if ($lock !== null && ! $lock->get()) {
@@ -334,10 +335,8 @@ class MultiSourceFileUpload extends FileUpload
      * The database is part of the key because user IDs repeat between tenants
      * that have a database each, and those may share one cache.
      */
-    private function getImportLockKey(): string
+    private function getImportLockKey(?Authenticatable $user): string
     {
-        $user = auth()->user();
-
         $owner = $user === null
             ? ['guest', request()->ip()]
             : [
