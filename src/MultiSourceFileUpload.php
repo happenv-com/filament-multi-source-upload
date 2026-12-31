@@ -12,6 +12,7 @@ use Filament\Support\Enums\VerticalAlignment;
 use Happenv\FilamentMultiSourceUpload\Exceptions\RemoteFileFetchException;
 use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Model;
@@ -30,11 +31,15 @@ class MultiSourceFileUpload extends FileUpload
      */
     private const int IMPORT_LOCK_SECONDS = 120;
 
+    private const string IMPORT_LOCK_PREFIX = 'filament-multi-source-upload:import:';
+
     protected bool | Closure $hasUrlImport = true;
 
     protected bool | Closure $allowPrivateNetworks = false;
 
     protected int | Closure | null $maxUrlImportSize = null;
+
+    protected int | Closure | null $maxConcurrentUrlImports = 4;
 
     protected string | Closure | null $urlTabLabel = null;
 
@@ -99,6 +104,18 @@ class MultiSourceFileUpload extends FileUpload
         return $this;
     }
 
+    /**
+     * How many URL imports may run at the same time, all users together. The
+     * count lives in the default cache store, so it covers whatever shares that
+     * store: the whole app, or one tenant when each has its own cache prefix.
+     */
+    public function maxConcurrentUrlImports(int | Closure | null $count): static
+    {
+        $this->maxConcurrentUrlImports = $count;
+
+        return $this;
+    }
+
     public function urlTabLabel(string | Closure | null $label): static
     {
         $this->urlTabLabel = $label;
@@ -128,6 +145,11 @@ class MultiSourceFileUpload extends FileUpload
         return $this->evaluate($this->maxUrlImportSize)
             ?? $this->getMaxSize()
             ?? 25600;
+    }
+
+    public function getMaxConcurrentUrlImports(): ?int
+    {
+        return $this->evaluate($this->maxConcurrentUrlImports);
     }
 
     public function getFileTabLabel(): string
@@ -267,7 +289,8 @@ class MultiSourceFileUpload extends FileUpload
      * No file state is written here; FilePond owns the file from this point on.
      *
      * The request waits for a server the user chose, so each user gets one import
-     * at a time: a few slow links must not occupy every PHP worker of the app.
+     * at a time, and all users together a few: slow links must not occupy every
+     * PHP worker of the app.
      *
      * @return array{name: string, type: ?string, size: int, dataUrl: string}|array{error: string}
      */
@@ -284,19 +307,18 @@ class MultiSourceFileUpload extends FileUpload
             return ['error' => __('filament-multi-source-upload::multi-source-file-upload.reason_empty_url')];
         }
 
-        $cacheStore = Cache::getStore();
-        $lock = $cacheStore instanceof LockProvider
-            ? $cacheStore->lock($this->getImportLockKey(auth()->user()), self::IMPORT_LOCK_SECONDS)
-            : null;
+        $locks = $this->acquireImportLocks();
 
-        if ($lock !== null && ! $lock->get()) {
+        if ($locks === null) {
             return ['error' => __('filament-multi-source-upload::multi-source-file-upload.import_failed')];
         }
 
         try {
             return $this->importRemoteFile($url);
         } finally {
-            $lock?->release();
+            foreach ($locks as $lock) {
+                $lock->release();
+            }
         }
     }
 
@@ -332,6 +354,46 @@ class MultiSourceFileUpload extends FileUpload
     }
 
     /**
+     * The user's own lock and one of the shared slots, or `null` when the user
+     * already runs an import or every slot is taken. Refused rather than queued:
+     * waiting for a free slot would hold the worker just the same.
+     *
+     * @return array<Lock>|null
+     */
+    private function acquireImportLocks(): ?array
+    {
+        $store = Cache::getStore();
+
+        if (! $store instanceof LockProvider) {
+            return [];
+        }
+
+        $userLock = $store->lock($this->getImportLockKey(auth()->user()), self::IMPORT_LOCK_SECONDS);
+
+        if (! $userLock->get()) {
+            return null;
+        }
+
+        $slots = $this->getMaxConcurrentUrlImports();
+
+        if ($slots === null) {
+            return [$userLock];
+        }
+
+        for ($slot = 1; $slot <= $slots; $slot++) {
+            $slotLock = $store->lock(self::IMPORT_LOCK_PREFIX . "slot:{$slot}", self::IMPORT_LOCK_SECONDS);
+
+            if ($slotLock->get()) {
+                return [$userLock, $slotLock];
+            }
+        }
+
+        $userLock->release();
+
+        return null;
+    }
+
+    /**
      * The database is part of the key because user IDs repeat between tenants
      * that have a database each, and those may share one cache.
      */
@@ -345,6 +407,6 @@ class MultiSourceFileUpload extends FileUpload
             ]
             : ['guest', request()->ip()];
 
-        return 'filament-multi-source-upload:import:' . hash('sha256', serialize($owner));
+        return self::IMPORT_LOCK_PREFIX . hash('sha256', serialize($owner));
     }
 }

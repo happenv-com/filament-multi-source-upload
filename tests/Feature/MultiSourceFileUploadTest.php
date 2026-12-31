@@ -6,6 +6,7 @@ use Happenv\FilamentMultiSourceUpload\MultiSourceFileUpload;
 use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
 use Happenv\FilamentMultiSourceUpload\Tests\Fixtures\MultiSourceUploadTestForm;
 use Illuminate\Foundation\Auth\User;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
@@ -105,6 +106,36 @@ it('runs one URL import at a time per user', function (): void {
 
     expect(multiSourceField()->fetchRemoteFile('ftp://cdn.example.test/logo.png'))->toHaveKey('error')
         ->and(multiSourceField()->fetchRemoteFile('https://cdn.example.test/four.png'))->toHaveKey('dataUrl');
+});
+
+it('limits how many URL imports run at the same time for all users together', function (): void {
+    $running = 0;
+    $refused = null;
+
+    // Every import starts the next user's one before its own response is built.
+    Http::fake(['https://cdn.example.test/*' => function () use (&$running, &$refused) {
+        if (++$running < 4) {
+            $this->actingAs(new User()->forceFill(['id' => $running + 1]));
+            $next = multiSourceField()->maxConcurrentUrlImports(2)->fetchRemoteFile('https://cdn.example.test/next.png');
+            $refused ??= $next;
+        }
+
+        return Http::response(tinyPng(), 200, ['Content-Type' => 'image/png']);
+    }]);
+
+    $this->actingAs(new User()->forceFill(['id' => 1]));
+    $first = multiSourceField()->maxConcurrentUrlImports(2)->fetchRemoteFile('https://cdn.example.test/one.png');
+
+    expect($running)->toBe(2)
+        ->and($refused)->toHaveKey('error')
+        ->and($first)->toHaveKey('dataUrl');
+
+    // The slots are free again, and so is the user who was refused.
+    Http::swap(new Factory);
+    Http::fake(['https://cdn.example.test/*' => Http::response(tinyPng(), 200, ['Content-Type' => 'image/png'])]);
+    $this->actingAs(new User()->forceFill(['id' => 3]));
+
+    expect(multiSourceField()->maxConcurrentUrlImports(1)->fetchRemoteFile('https://cdn.example.test/later.png'))->toHaveKey('dataUrl');
 });
 
 it('renders the source switch and drives FilePond from the URL pane', function (): void {
