@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Happenv\FilamentMultiSourceUpload\MultiSourceFileUpload;
 use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
 use Happenv\FilamentMultiSourceUpload\Tests\Fixtures\MultiSourceUploadTestForm;
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
@@ -71,6 +72,39 @@ it('returns an error for an empty URL', function (): void {
 
     expect($result)->toHaveKey('error')
         ->and($result)->not->toHaveKey('dataUrl');
+});
+
+it('runs one URL import at a time per user', function (): void {
+    $first = new User()->forceFill(['id' => 1]);
+    $second = new User()->forceFill(['id' => 2]);
+    $isOuterImport = true;
+    $whileRunning = [];
+
+    // The outer import is still running while its response is being built.
+    Http::fake(['https://cdn.example.test/*' => function () use (&$isOuterImport, &$whileRunning, $second) {
+        if ($isOuterImport) {
+            $isOuterImport = false;
+            $whileRunning['same user'] = multiSourceField()->fetchRemoteFile('https://cdn.example.test/two.png');
+
+            $this->actingAs($second);
+            $whileRunning['other user'] = multiSourceField()->fetchRemoteFile('https://cdn.example.test/three.png');
+        }
+
+        return Http::response(tinyPng(), 200, ['Content-Type' => 'image/png']);
+    }]);
+
+    $this->actingAs($first);
+    $outer = multiSourceField()->fetchRemoteFile('https://cdn.example.test/one.png');
+
+    expect($whileRunning['same user'])->toHaveKey('error')
+        ->and($whileRunning['other user'])->toHaveKey('dataUrl')
+        ->and($outer)->toHaveKey('dataUrl');
+
+    // The lock is released once the import is over, a failed one included.
+    $this->actingAs($first);
+
+    expect(multiSourceField()->fetchRemoteFile('ftp://cdn.example.test/logo.png'))->toHaveKey('error')
+        ->and(multiSourceField()->fetchRemoteFile('https://cdn.example.test/four.png'))->toHaveKey('dataUrl');
 });
 
 it('renders the source switch and drives FilePond from the URL pane', function (): void {

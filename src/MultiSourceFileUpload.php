@@ -11,8 +11,11 @@ use Filament\Support\Components\Attributes\ExposedLivewireMethod;
 use Filament\Support\Enums\VerticalAlignment;
 use Happenv\FilamentMultiSourceUpload\Exceptions\RemoteFileFetchException;
 use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Support\Htmlable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use League\Flysystem\UnableToCheckFileExistence;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
@@ -20,6 +23,12 @@ use Throwable;
 
 class MultiSourceFileUpload extends FileUpload
 {
+    /**
+     * Longer than the slowest import (every redirect hop has its own timeout),
+     * so the lock ends by itself only when the process died before releasing it.
+     */
+    private const int IMPORT_LOCK_SECONDS = 120;
+
     protected bool | Closure $hasUrlImport = true;
 
     protected bool | Closure $allowPrivateNetworks = false;
@@ -256,6 +265,9 @@ class MultiSourceFileUpload extends FileUpload
      * validation, preview, the temporary upload and the eventual save included.
      * No file state is written here; FilePond owns the file from this point on.
      *
+     * The request waits for a server the user chose, so each user gets one import
+     * at a time: a few slow links must not occupy every PHP worker of the app.
+     *
      * @return array{name: string, type: ?string, size: int, dataUrl: string}|array{error: string}
      */
     #[ExposedLivewireMethod]
@@ -271,6 +283,27 @@ class MultiSourceFileUpload extends FileUpload
             return ['error' => __('filament-multi-source-upload::multi-source-file-upload.reason_empty_url')];
         }
 
+        $cacheStore = Cache::getStore();
+        $lock = $cacheStore instanceof LockProvider
+            ? $cacheStore->lock($this->getImportLockKey(), self::IMPORT_LOCK_SECONDS)
+            : null;
+
+        if ($lock !== null && ! $lock->get()) {
+            return ['error' => __('filament-multi-source-upload::multi-source-file-upload.import_failed')];
+        }
+
+        try {
+            return $this->importRemoteFile($url);
+        } finally {
+            $lock?->release();
+        }
+    }
+
+    /**
+     * @return array{name: string, type: ?string, size: int, dataUrl: string}|array{error: string}
+     */
+    private function importRemoteFile(string $url): array
+    {
         try {
             $file = app(RemoteFileFetcher::class)->fetch(
                 url: $url,
@@ -295,5 +328,24 @@ class MultiSourceFileUpload extends FileUpload
             // own pipeline, so drop this server-side temporary copy right away.
             $file->delete();
         }
+    }
+
+    /**
+     * The database is part of the key because user IDs repeat between tenants
+     * that have a database each, and those may share one cache.
+     */
+    private function getImportLockKey(): string
+    {
+        $user = auth()->user();
+
+        $owner = $user === null
+            ? ['guest', request()->ip()]
+            : [
+                $user::class,
+                $user instanceof Model ? $user->getConnection()->getDatabaseName() : null,
+                $user->getAuthIdentifier(),
+            ];
+
+        return 'filament-multi-source-upload:import:' . hash('sha256', serialize($owner));
     }
 }
