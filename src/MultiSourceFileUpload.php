@@ -337,13 +337,13 @@ class MultiSourceFileUpload extends FileUpload
      */
     private function getImportLockKey(?Authenticatable $user): string
     {
-        $owner = $user === null
-            ? ['guest', request()->ip()]
-            : [
+        $owner = $user instanceof Authenticatable
+            ? [
                 $user::class,
                 $user instanceof Model ? $user->getConnection()->getDatabaseName() : null,
                 $user->getAuthIdentifier(),
-            ];
+            ]
+            : ['guest', request()->ip()];
 
         return 'filament-multi-source-upload:import:' . hash('sha256', serialize($owner));
     }
