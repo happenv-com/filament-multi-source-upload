@@ -2,6 +2,25 @@
 
 All notable changes to `filament-multi-source-upload` are documented in this file. Each section is written automatically from the GitHub release notes when a release is published — do not edit it by hand.
 
+## v1.5.0 - 2026-12-31
+
+<!-- Release notes generated using configuration in .github/release.yml at 1.x -->
+### What's Changed
+
+#### Dependencies
+
+* chore(deps): bump trufflesecurity/trufflehog from 3.99.8 to 3.99.9 in the github-actions group by @dependabot[bot] in https://github.com/happenv-com/filament-multi-source-upload/pull/26
+* chore(deps): bump the github-actions group across 1 directory with 5 updates by @dependabot[bot] in https://github.com/happenv-com/filament-multi-source-upload/pull/30
+* chore(deps-dev): bump the npm group across 1 directory with 3 updates by @dependabot[bot] in https://github.com/happenv-com/filament-multi-source-upload/pull/24
+
+#### Other
+
+* fix: limit concurrent URL imports by @webard in https://github.com/happenv-com/filament-multi-source-upload/pull/31
+* fix: show the saved files in the field again by @webard in https://github.com/happenv-com/filament-multi-source-upload/pull/32
+* build: rebuild the stylesheet with Tailwind 4.3.5 by @webard in https://github.com/happenv-com/filament-multi-source-upload/pull/33
+
+**Full Changelog**: https://github.com/happenv-com/filament-multi-source-upload/compare/v1.4.0...v1.5.0
+
 ## v1.3.2 - 2026-11-11
 
 <!-- Release notes generated using configuration in .github/release.yml at 1.x -->
