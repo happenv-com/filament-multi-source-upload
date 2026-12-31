@@ -14,7 +14,8 @@ use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
-use League\Flysystem\UnableToCheckFileExistence;
+use League\Flysystem\FilesystemException;
+use Livewire\Attributes\Renderless;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Throwable;
 
@@ -170,8 +171,13 @@ class MultiSourceFileUpload extends FileUpload
      * those entries with a preview payload (using Livewire's signed temp URL for
      * previewable types) so the thumbnail appears immediately.
      *
+     * PHP does not inherit method attributes: without its own the browser may
+     * not call this method, and FilePond shows none of the saved files.
+     *
      * @return array<string, array{name: string, size: int, type: ?string, url: ?string, openableUrl?: string, downloadableUrl?: string}|null>|null
      */
+    #[ExposedLivewireMethod]
+    #[Renderless]
     public function getUploadedFiles(): ?array
     {
         $files = parent::getUploadedFiles();
@@ -190,10 +196,16 @@ class MultiSourceFileUpload extends FileUpload
     }
 
     /**
-     * @return array{name: string, size: int, type: ?string, url: ?string}
+     * @return array{name: string, size: int, type: ?string, url: ?string}|null
      */
-    private function previewPayloadForTemporaryFile(TemporaryUploadedFile $file): array
+    private function previewPayloadForTemporaryFile(TemporaryUploadedFile $file): ?array
     {
+        // Already cleaned up from the temporary disk: reading its size would
+        // throw, and take the whole list of files down with it.
+        if (! $file->exists()) {
+            return null;
+        }
+
         $url = null;
 
         try {
@@ -240,7 +252,7 @@ class MultiSourceFileUpload extends FileUpload
 
                 try {
                     return $this->getDisk()->exists($file);
-                } catch (UnableToCheckFileExistence) {
+                } catch (FilesystemException) {
                     return false;
                 }
             }),
