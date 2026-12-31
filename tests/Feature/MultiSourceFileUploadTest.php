@@ -7,6 +7,7 @@ use Happenv\FilamentMultiSourceUpload\Support\RemoteFileFetcher;
 use Happenv\FilamentMultiSourceUpload\Tests\Fixtures\MultiSourceUploadTestForm;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
@@ -73,6 +74,44 @@ it('returns an error for an empty URL', function (): void {
 
     expect($result)->toHaveKey('error')
         ->and($result)->not->toHaveKey('dataUrl');
+});
+
+it('hands the browser the saved files through the endpoint FilePond calls', function (): void {
+    Storage::disk('public')->put('logos/saved.png', tinyPng());
+
+    Livewire::test(MultiSourceUploadTestForm::class)
+        ->set('data.logo_path', ['saved' => 'logos/saved.png'])
+        ->call('callSchemaComponentMethod', 'form.logo-upload', 'getUploadedFiles')
+        ->assertReturned(fn (?array $files): bool => ($files['saved']['name'] ?? null) === 'saved.png'
+            && str_contains((string) $files['saved']['url'], 'logos/saved.png'));
+});
+
+it('lists a temporary file with a preview', function (): void {
+    Livewire::test(MultiSourceUploadTestForm::class)
+        ->set('data.logo_path.new', UploadedFile::fake()->createWithContent('new.png', tinyPng()))
+        ->call('callSchemaComponentMethod', 'form.logo-upload', 'getUploadedFiles')
+        ->assertReturned(fn (?array $files): bool => ($files['new']['name'] ?? null) === 'new.png'
+            && filled($files['new']['url']));
+});
+
+it('leaves out a temporary file that is gone from the temporary disk', function (): void {
+    $form = Livewire::test(MultiSourceUploadTestForm::class)
+        ->set('data.logo_path.gone', UploadedFile::fake()->createWithContent('gone.png', tinyPng()))
+        ->instance();
+
+    // Asked directly: under test, Livewire re-creates an empty file on every request.
+    $disk = Storage::disk('tmp-for-tests');
+    $disk->delete($disk->allFiles());
+
+    expect($form->form->getComponent('logo-upload')->getUploadedFiles())->toBe(['gone' => null]);
+});
+
+it('drops a stored path the disk refuses instead of failing the form', function (): void {
+    $component = Livewire::test(MultiSourceUploadTestForm::class);
+
+    $component->instance()->form->fill(['logo_path' => '../outside.png']);
+
+    expect($component->instance()->data['logo_path'])->toBe([]);
 });
 
 it('runs one URL import at a time per user', function (): void {
